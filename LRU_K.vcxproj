@@ -21,6 +21,9 @@
   <ItemGroup>
     <ClInclude Include="lru_k.h" />
   </ItemGroup>
+  <ItemGroup>
+    <ClCompile Include="lru_k.c" />
+  </ItemGroup>
   <PropertyGroup Label="Globals">
     <VCProjectVersion>16.0</VCProjectVersion>
     <Keyword>Win32Proj</Keyword>
