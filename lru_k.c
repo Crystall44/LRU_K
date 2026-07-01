@@ -67,7 +67,7 @@ struct LRUKCache {
 
 // Простая хеш-функция
 static inline int hash_key(int key) {
-	return ((int)key * 2654435761u) & (HASH_SIZE - 1);
+	return ((int)(unsigned int)key * 2654435761u) & (HASH_SIZE - 1);
 }
 
 // Инициализация узла списка
@@ -195,7 +195,8 @@ static CacheEntry** hash_find_slot(LRUKCache* cache, int key) {
 // Поиск записи по ключу
 // Проходит по цепочке коллизий, начиная с нужного слота
 static CacheEntry* hash_lookup(LRUKCache* cache, int key) {
-	CacheEntry* entry = *hash_find_slot(cache, key); // голова цепочки
+	int slot = hash_key(key);
+	CacheEntry* entry = cache->hash_table[slot]; // голова цепочки
 
 	while (entry) {
 		if (entry->key == key) return entry;
@@ -213,16 +214,18 @@ static void hash_insert(LRUKCache* cache, CacheEntry* entry) {
 
 // Удаление записи из хеш-таблицы по ключу
 static bool hash_remove(LRUKCache* cache, int key) {
-	// Используем указатель на указатель чтобы менять связь "родительского" указателя напрямую
-	CacheEntry** slot = &cache->hash_table[hash_key(key)]; 
+	int slot = hash_key(key);
 
-	while (*slot) {
-		CacheEntry* entry = *slot;
+	// Используем указатель на указатель чтобы менять связь "родительского" указателя напрямую
+	CacheEntry** slot_ptr = &cache->hash_table[slot];
+
+	while (*slot_ptr) {
+		CacheEntry* entry = *slot_ptr;
 		if (entry->key == key) {
-			*slot = entry->hash_next; // Перекидываем ссылку
+			*slot_ptr = entry->hash_next; // Перекидываем ссылку
 			return true;
 		}
-		slot = &entry->hash_next; // двигаемся дальше по цепочке
+		slot_ptr = &entry->hash_next; // двигаемся дальше по цепочке
 	}
 	return false;
 }
@@ -260,19 +263,25 @@ static CacheEntry* select_victim(LRUKCache* cache) {
 	// У всех активных есть по K меток в истории. Сравниваем расстояние от "сейчас" до K-го с конца доступа
 	if (!list_empty(&cache->active_head)) {
 		CacheEntry* victim = NULL;
-		uint64_t worst_k = UINT64_MAX; // ищем наименьшую (самую старую) метку
+		uint64_t worst_time = UINT64_MAX; // ищем наименьшую (самую старую) метку
 
 		for (ListNode* node = cache->active_head.next;
 			node != &cache->active_head;
 			node = node->next) {
 			CacheEntry* entry = entry_from_node(node);
 
-			// history_get_kth возвращает временную метку K-го доступа
-			// Чем меньше эта метка, тем дальше в прошлом был K-й доступ и тем менее ценна страница
-			uint64_t kth = history_get_kth(entry, cache->k);
+			uint64_t time;
+			if (cache->k == 1) {
+				// Классический LRU: сравниваем по последнему доступу
+				time = history_get_last(entry);
+			}
+			else {
+				// LRU-K: сравниваем по K-му доступу (backward K-distance)
+				time = history_get_kth(entry, cache->k);
+			}
 
-			if (kth < worst_k) {
-				worst_k = kth;
+			if (time < worst_time) {
+				worst_time = time;
 				victim = entry;
 			}
 		}
@@ -286,8 +295,17 @@ static CacheEntry* select_victim(LRUKCache* cache) {
 // Перемещение записи в нужную очередь при изменении статуса активности
 // Вызывается после добавления новой метки в историю
 static void update_queue(LRUKCache* cache, CacheEntry* entry) {
+	// Уменьшаем счётчик старой очереди
+	if (entry->is_active) {
+		cache->active_count--;
+	}
+	else {
+		cache->inactive_count--;
+	}
+
 	list_remove(&entry->list_node); // вырезаем из текущей очереди 
 
+	// Определяем новый статус
 	bool is_active = (entry->history_count >= cache->k);
 
 	if (is_active) {
@@ -365,19 +383,10 @@ bool cache_access(LRUKCache* cache, int key) {
 		// страница уже в кэше
 		cache->stats.hits++;
 
-		// Временно убираем из очереди. Мы не знаем, из какой очереди удаляем, но знаем флаг is_active
-		if (entry->is_active) {
-			// Уменьшаем соответствующий счётчик
-			cache->active_count--;
-		}
-		else cache->inactive_count--;
-
-		list_remove(&entry->list_node);
-
-		// Добавляем свежую метку в историю. Это может сделать страницу активной, если history_count достигло K
+		// Обновляем историю
 		history_add(entry, cache->current_time, cache->k);
 
-		// Возвращаем в правильную очередь (возможно, уже в другую)
+		// Перемещаем в правильную очередь (учитывая новый статус активности)
 		update_queue(cache, entry);
 
 		return true;
@@ -417,10 +426,17 @@ bool cache_access(LRUKCache* cache, int key) {
 	new_entry->key = key;
 	history_add(new_entry, cache->current_time, cache->k); // первая метка
 
-	// Новая запись всегда начинает в неактивной очереди
-	list_push_back(&cache->inactive_head, &new_entry->list_node);
-	cache->inactive_count++;
-	new_entry->is_active = false;
+	// Новая запись
+	if (new_entry->history_count >= cache->k) {
+		list_push_back(&cache->active_head, &new_entry->list_node);
+		cache->active_count++;
+		new_entry->is_active = true;
+	}
+	else {
+		list_push_back(&cache->inactive_head, &new_entry->list_node);
+		cache->inactive_count++;
+		new_entry->is_active = false;
+	}
 
 	hash_insert(cache, new_entry);
 

@@ -22,7 +22,7 @@ typedef struct {
 // Создание кэша:
 // capacity - максимальное количество страниц в кэше
 // k - параметр K алгоритма
-LRUKCache* cash_create(int capacity, int k);
+LRUKCache* cache_create(int capacity, int k);
 
 // Обращение к странице с ключом key
 // Если страница есть в кэше - обновляет историю, возвращает true
@@ -33,7 +33,7 @@ bool cache_access(LRUKCache* cache, int key);
 bool cache_remove(LRUKCache* cache, int key);
 
 // Проверка наличия страницы в кэше
-bool vache_contains(const LRUKCache* cache, int key);
+bool cache_contains(const LRUKCache* cache, int key);
 
 // Текущий размер кэша
 int cache_size(const LRUKCache* cache);
